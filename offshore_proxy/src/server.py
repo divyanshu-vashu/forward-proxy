@@ -6,7 +6,7 @@ import requests
 import logging
 import select
 
-
+# Configure logging
 logging.basicConfig(level=logging.INFO, format='%(asctime)s - [Offshore Server] - %(levelname)s - %(message)s')
 
 HOST = '0.0.0.0'
@@ -46,8 +46,12 @@ def handle_http_request(request_bytes):
     Returns the raw bytes of the HTTP response.
     """
     try:
-        # Simple parsing to get method, url, and headers
+        # --- THIS IS THE CORRECTED LOGIC ---
+        # Correctly separate the headers from the body
         headers_end = request_bytes.find(b'\r\n\r\n')
+        if headers_end == -1:
+            return b"HTTP/1.1 400 Bad Request\r\n\r\n" # Malformed request
+
         request_line_and_headers = request_bytes[:headers_end].decode('utf-8')
         body = request_bytes[headers_end + 4:]
         
@@ -56,28 +60,31 @@ def handle_http_request(request_bytes):
         
         headers = {}
         for line in lines[1:]:
-            key, value = line.split(': ', 1)
-            # The requests library manages these headers itself
-            if key.lower() not in ['host', 'connection', 'proxy-connection']:
-                headers[key] = value
+            if ': ' in line:
+                key, value = line.split(': ', 1)
+                # Let the requests library handle these headers for better connection management
+                if key.lower() not in ['host', 'connection', 'proxy-connection']:
+                    headers[key] = value
+        # --- END OF CORRECTED LOGIC ---
 
         logging.info(f"Forwarding {method} request to {url}")
         
-        # Using requests library to handle the outbound connection
+        # Using the requests library to handle the outbound request correctly
         resp = requests.request(
-            method,
-            url,
+            method=method,
+            url=url,
             headers=headers,
             data=body,
-            allow_redirects=False, # The client's browser will handle redirects
-            timeout=20 # 20 second timeout
+            allow_redirects=False, # The client's browser should handle redirects
+            timeout=20
         )
         
-        # Reconstruct the raw response to send back
+        # Reconstruct the raw response to send back to the ship proxy
         response_bytes = f"HTTP/{resp.raw.version / 10.0:.1f} {resp.status_code} {resp.reason}\r\n".encode()
         for key, value in resp.headers.items():
             if key.lower() not in ['content-encoding', 'transfer-encoding', 'connection']:
-                 response_bytes += f"{key}: {value}\r\n".encode()
+                response_bytes += f"{key}: {value}\r\n".encode()
+        
         response_bytes += b'\r\n' + resp.content
         return response_bytes
 
@@ -99,7 +106,6 @@ def handle_https_tunnel(ship_conn, target_host, target_port):
     logging.info(f"Tunnel established to {target_host}:{target_port}")
     send_framed_message(ship_conn, b"HTTP/1.1 200 Connection established\r\n\r\n")
 
-    # Relay data in both directions
     try:
         while True:
             rlist, _, xlist = select.select([ship_conn, target_sock], [], [ship_conn, target_sock], 60)
@@ -131,7 +137,6 @@ def handle_connection(conn):
                 logging.warning("Connection lost with ship proxy.")
                 break
             
-            # Check if it is a CONNECT request for HTTPS
             try:
                 request_line = request_bytes.split(b'\r\n')[0].decode('utf-8')
                 method, target, _ = request_line.split(' ')
@@ -142,12 +147,7 @@ def handle_connection(conn):
             if method.upper() == 'CONNECT':
                 logging.info(f"Received CONNECT request for {target}")
                 host, port = target.split(':')
-                # Start tunneling in a new thread to not block main loop (though this server is single-client)
                 handle_https_tunnel(conn, host, int(port))
-                # After tunneling, this function scope will exit, but the main loop continues
-                # NOTE: For simplicity, we assume one CONNECT tunnel at a time.
-                # The prompt implies sequential requests, so this is a valid assumption.
-                # After a tunnel closes, the ship can send another request.
             else:
                 response_bytes = handle_http_request(request_bytes)
                 send_framed_message(conn, response_bytes)
@@ -166,8 +166,6 @@ def main():
     while True:
         conn, addr = server.accept()
         logging.info(f"Accepted connection from {addr}")
-        # This server is designed for one persistent connection, so we handle it directly.
-        # If the connection drops, the server will wait for a new one.
         handle_connection(conn)
 
 if __name__ == '__main__':
