@@ -1,0 +1,29 @@
+# cost-saver-proxy/docker-compose.yml
+version: '3.8'
+
+services:
+  offshore_proxy:
+    build: ./offshore_proxy
+    container_name: offshore_proxy
+    ports:
+      - "9999:9999"
+    networks:
+      - proxy-net
+
+  ship_proxy:
+    build: ./ship_proxy
+    container_name: ship_proxy
+    ports:
+      - "8080:8080"
+    # This makes the ship_proxy depend on the offshore_proxy starting first
+    depends_on:
+      - offshore_proxy
+    networks:
+      - proxy-net
+    # We use docker-compose's DNS to connect the services.
+    # The hostname 'offshore_proxy' will resolve to the server's IP.
+    command: ["python", "client.py", "--offshore-host", "offshore_proxy", "--offshore-port", "9999"]
+
+networks:
+  proxy-net:
+    driver: bridge
